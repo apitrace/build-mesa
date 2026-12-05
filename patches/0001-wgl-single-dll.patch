@@ -1,0 +1,42 @@
+diff --git a/src/gallium/targets/libgl-gdi/meson.build b/src/gallium/targets/libgl-gdi/meson.build
+index b65a7c4..9ba3756 100644
+--- a/src/gallium/targets/libgl-gdi/meson.build
++++ b/src/gallium/targets/libgl-gdi/meson.build
+@@ -17,9 +17,8 @@ libopengl32 = shared_library(
+   include_directories : [
+     inc_include, inc_wgl, inc_src, inc_gallium,
+   ],
+-  link_with : [
+-    libgallium_wgl, libglapi_bridge
+-  ],
++  link_whole : [libgallium_wgl],
++  link_with : [libglapi_bridge],
+   dependencies : [
+     idep_mesautil
+   ],
+diff --git a/src/gallium/targets/wgl/meson.build b/src/gallium/targets/wgl/meson.build
+index 3a194b3..1387fe4 100644
+--- a/src/gallium/targets/wgl/meson.build
++++ b/src/gallium/targets/wgl/meson.build
+@@ -11,10 +11,9 @@ wgl_def = custom_target(
+ )
+ 
+ gallium_wgl_name = get_option('gallium-wgl-dll-name')
+-libgallium_wgl = shared_library(
++libgallium_wgl = static_library(
+   gallium_wgl_name,
+   ['wgl.c'],
+-  vs_module_defs : wgl_def,
+   include_directories : [
+     inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux, inc_wgl, inc_gallium_winsys, inc_gallium_winsys_sw, inc_gallium_drivers,
+   ],
+@@ -26,9 +25,6 @@ libgallium_wgl = shared_library(
+     dep_ws2_32, idep_nir, idep_mesautil, driver_swrast,
+     driver_d3d12, driver_zink, winsys_d3d12_wgl
+   ],
+-  link_args : gallium_wgl_link_args,
+-  name_prefix : '',
+-  install : true,
+ )
+ libgallium_wgl_build_dir = meson.current_build_dir()
+ 
