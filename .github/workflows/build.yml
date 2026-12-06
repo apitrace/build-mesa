@@ -37,6 +37,16 @@ jobs:
       with:
         path: install/llvm-${{ matrix.arch }}
         key: llvm-${{ steps.llvm.outputs.version }}-${{ matrix.arch }}-1
+    # Keep the source downloads, so that builds don't depend on upstream
+    # servers (e.g. archive.mesa3d.org) being up.  build.ps1 checks their
+    # pinned SHA-256 digests and only downloads what's missing, so restoring an
+    # older cache is safe.
+    - name: Cache downloads
+      uses: actions/cache@v6
+      with:
+        path: downloads
+        key: downloads-${{ hashFiles('build.ps1') }}
+        restore-keys: downloads-
     - name: Build
       run: ./build.ps1 -Arch ${{ matrix.arch }}
     - uses: actions/upload-artifact@v7
