@@ -21,8 +21,8 @@ jobs:
       run:
         shell: pwsh
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-python@v5
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v7
       with:
         python-version: '3.13'
     - name: Get LLVM version
@@ -33,13 +33,13 @@ jobs:
     # Bump the trailing number whenever LLVM's build options in build.ps1
     # change, so that a stale LLVM isn't restored.
     - name: Cache LLVM
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: install/llvm-${{ matrix.arch }}
         key: llvm-${{ steps.llvm.outputs.version }}-${{ matrix.arch }}-1
     - name: Build
       run: ./build.ps1 -Arch ${{ matrix.arch }}
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: mesa-llvmpipe-${{ matrix.arch }}
         path: dist/*.7z
@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: write
     steps:
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       with:
         path: dist
         merge-multiple: true
