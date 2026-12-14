@@ -8,7 +8,7 @@ rasterizer for Windows as a single, self-contained `opengl32.dll`, **with matchi
 * Mesa is compiled with `--buildtype=debugoptimized -Db_ndebug=true` (optimized, no assertions, with debug info).
   LLVM is compiled without debug info, to keep the PDB small, so LLVM frames show only the nearest public symbol.
 * Desktop OpenGL plus OpenGL ES contexts (via `WGL_EXT_create_context_es2_profile`); no EGL, GLES or Vulkan DLLs.
-* x64 and x86.
+* x64, x86, and arm64 (cross-compiled from x64).
 
 ## Releases
 
@@ -28,18 +28,22 @@ described in [Mesa's documentation](https://docs.mesa3d.org/drivers/llvmpipe.htm
 
 ## Building locally
 
-Requires Visual Studio 2022 or later with the C++ x86/x64 tools, Python 3.9+, Git, CMake, and 7-Zip (`7z` on `PATH`).
-Everything else (Meson, Ninja, WinFlexBison, the Mako/MarkupSafe/PyYAML/packaging Python modules, and Mesa and LLVM
-sources) is downloaded, from GitHub and archive.mesa3d.org only (no PyPI), and checked against pinned SHA-256
-digests.
+Requires Visual Studio 2026 or later with the C++ x86/x64 tools (plus the C++ ARM64 tools, for arm64), Python
+3.9+, Git, CMake, and 7-Zip (`7z` on `PATH`).  Everything else (Meson, Ninja, WinFlexBison, the
+Mako/MarkupSafe/PyYAML/packaging Python modules, and Mesa and LLVM sources) is downloaded, from GitHub and
+archive.mesa3d.org only (no PyPI), and checked against pinned SHA-256 digests.
 
 ```powershell
 pwsh build.ps1 -Arch x64
 pwsh build.ps1 -Arch x86
+pwsh build.ps1 -Arch arm64
 ```
 
 Results go to `dist\`. Building LLVM takes most of the time; it is reused by later builds. `-Clean` starts over
 (needed, e.g., after changing LLVM's build options or the patches).
+
+arm64 is cross-compiled on an x64 machine: LLVM's TableGen tools are first built for x64, and Mesa finds the arm64
+LLVM through its CMake package rather than `llvm-config`.
 
 To bump versions, change the defaults of `-MesaVersion` / `-LlvmVersion` in `build.ps1`, and add the new tarballs'
 SHA-256 digests to `$digests`. Mesa's digests are listed in its release notes (`docs/relnotes/<version>.rst`).

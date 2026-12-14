@@ -3,7 +3,7 @@
 #
 # Usage:
 #
-#   pwsh build.ps1 [-Arch x64|x86] [-MesaVersion X.Y.Z] [-LlvmVersion X.Y.Z] [-Clean]
+#   pwsh build.ps1 [-Arch x64|x86|arm64] [-MesaVersion X.Y.Z] [-LlvmVersion X.Y.Z] [-Clean]
 #
 # Outputs into dist\:
 #
@@ -11,7 +11,7 @@
 #   mesa-llvmpipe-<arch>-<mesa-version>-pdb.7z   opengl32.pdb
 
 param (
-    [ValidateSet('x64', 'x86')][string]$Arch = 'x64',
+    [ValidateSet('x64', 'x86', 'arm64')][string]$Arch = 'x64',
     [string]$MesaVersion = '26.3.1',
     [string]$LlvmVersion = '23.1.5',
     [switch]$Clean
@@ -54,6 +54,8 @@ $installDir = "$root\install"
 $distDir = "$root\dist"
 $llvmInstallDir = "$installDir\llvm-$Arch"
 $mesaInstallDir = "$installDir\mesa-$Arch"
+# arm64 is cross-compiled from x64.
+$crossCompiling = $Arch -eq 'arm64'
 
 function Exec {
     param([Parameter(Position = 0, Mandatory = 1)][scriptblock]$cmd)
@@ -121,19 +123,6 @@ if ($Clean) {
 #
 # Toolchain
 #
-
-# https://github.com/microsoft/vswhere/wiki/Find-VC#powershell
-$vswhere = "${Env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if (!$vsPath) {
-    throw "Visual Studio with the C++ x86/x64 tools not found"
-}
-# VsDevCmd.bat itself invokes vswhere.exe, expecting it on the PATH.
-$Env:Path = "$(Split-Path $vswhere);$Env:Path"
-Import-Module "$vsPath\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
-$vsArch = @{ x64 = 'amd64'; x86 = 'x86' }[$Arch]
-Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=$vsArch -host_arch=amd64 -no_logo"
-Write-Host "Using $(Split-Path -Leaf $Env:VCToolsInstallDir) MSVC tools from $vsPath"
 
 $python = (Get-Command python).Source
 Exec { & $python -c "import sys; assert sys.version_info >= (3, 9), sys.version" }
@@ -219,52 +208,119 @@ if (!(Test-Path "$mesaSrcDir\meson.build" -PathType Leaf)) {
 }
 
 #
+# MSVC
+#
+
+# https://github.com/microsoft/vswhere/wiki/Find-VC#powershell
+$vswhere = "${Env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vsComponents = @('Microsoft.VisualStudio.Component.VC.Tools.x86.x64')
+if ($crossCompiling) {
+    $vsComponents += 'Microsoft.VisualStudio.Component.VC.Tools.ARM64'
+}
+$vsPath = & $vswhere -latest -products '*' -requires @vsComponents -property installationPath
+if (!$vsPath) {
+    throw "Visual Studio with $($vsComponents -join ', ') not found"
+}
+# VsDevCmd.bat itself invokes vswhere.exe, expecting it on the PATH.
+$Env:Path = "$(Split-Path $vswhere);$Env:Path"
+$vsDevShell = "$vsPath\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+
+#
 # LLVM (static, release, no debug info)
 #
 
+$llvmSrcName = "llvm-project-$LlvmVersion.src"
+$llvmSrcDir = "$srcDir\$llvmSrcName"
 $llvmConfig = "$llvmInstallDir\bin\llvm-config.exe"
-if (!(Test-Path $llvmConfig -PathType Leaf)) {
-    $llvmSrcName = "llvm-project-$LlvmVersion.src"
-    $llvmSrcDir = "$srcDir\$llvmSrcName"
-    if (!(Test-Path "$llvmSrcDir\llvm\CMakeLists.txt" -PathType Leaf)) {
-        $tarball = Get-Download "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LlvmVersion/$llvmSrcName.tar.xz"
-        Expand-Tarball $tarball "$srcDir\$llvmSrcName.tmp" "$llvmSrcName/llvm/", "$llvmSrcName/cmake/", "$llvmSrcName/libc/", "$llvmSrcName/third-party/"
-        Move-Item "$srcDir\$llvmSrcName.tmp\$llvmSrcName" $llvmSrcDir
-        Remove-Item -Recurse "$srcDir\$llvmSrcName.tmp"
-    }
+# When cross-compiling, Mesa finds LLVM through its CMake package instead of
+# llvm-config, which would have to run on the build machine.
+$llvmCMakeConfig = "$llvmInstallDir\lib\cmake\llvm\LLVMConfig.cmake"
+$llvmStamp = if ($crossCompiling) { $llvmCMakeConfig } else { $llvmConfig }
+$buildLlvm = !(Test-Path $llvmStamp -PathType Leaf)
 
-    Exec {
-        cmake -G Ninja -S "$llvmSrcDir\llvm" -B "$buildDir\llvm" `
-            "-DCMAKE_MAKE_PROGRAM=$ninjaDir\ninja.exe" `
-            -DCMAKE_BUILD_TYPE=Release `
-            "-DCMAKE_INSTALL_PREFIX=$llvmInstallDir" `
-            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
-            -DLLVM_TARGETS_TO_BUILD=X86 `
-            -DLLVM_ENABLE_PROJECTS= `
-            -DLLVM_ENABLE_ASSERTIONS=OFF `
-            -DLLVM_ENABLE_BINDINGS=OFF `
-            -DLLVM_ENABLE_DIA_SDK=OFF `
-            -DLLVM_ENABLE_LIBXML2=OFF `
-            -DLLVM_ENABLE_ZLIB=OFF `
-            -DLLVM_ENABLE_ZSTD=OFF `
-            -DLLVM_BUILD_TOOLS=OFF `
-            -DLLVM_BUILD_LLVM_C_DYLIB=OFF `
-            -DLLVM_TOOL_LTO_BUILD=OFF `
-            -DLLVM_TOOL_REMARKS_SHLIB_BUILD=OFF `
-            -DLLVM_BUILD_UTILS=OFF `
-            -DLLVM_INCLUDE_BENCHMARKS=OFF `
-            -DLLVM_INCLUDE_DOCS=OFF `
-            -DLLVM_INCLUDE_EXAMPLES=OFF `
-            -DLLVM_INCLUDE_TESTS=OFF
+if ($buildLlvm -and !(Test-Path "$llvmSrcDir\llvm\CMakeLists.txt" -PathType Leaf)) {
+    $tarball = Get-Download "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LlvmVersion/$llvmSrcName.tar.xz"
+    Expand-Tarball $tarball "$srcDir\$llvmSrcName.tmp" "$llvmSrcName/llvm/", "$llvmSrcName/cmake/", "$llvmSrcName/libc/", "$llvmSrcName/third-party/"
+    Move-Item "$srcDir\$llvmSrcName.tmp\$llvmSrcName" $llvmSrcDir
+    Remove-Item -Recurse "$srcDir\$llvmSrcName.tmp"
+}
+
+$llvmOptions = @(
+    "-DCMAKE_MAKE_PROGRAM=$ninjaDir\ninja.exe"
+    '-DCMAKE_BUILD_TYPE=Release'
+    '-DLLVM_ENABLE_PROJECTS='
+    '-DLLVM_ENABLE_ASSERTIONS=OFF'
+    '-DLLVM_ENABLE_BINDINGS=OFF'
+    '-DLLVM_ENABLE_DIA_SDK=OFF'
+    '-DLLVM_ENABLE_LIBXML2=OFF'
+    '-DLLVM_ENABLE_ZLIB=OFF'
+    '-DLLVM_ENABLE_ZSTD=OFF'
+    '-DLLVM_BUILD_TOOLS=OFF'
+    '-DLLVM_BUILD_LLVM_C_DYLIB=OFF'
+    '-DLLVM_TOOL_LTO_BUILD=OFF'
+    '-DLLVM_TOOL_REMARKS_SHLIB_BUILD=OFF'
+    '-DLLVM_BUILD_UTILS=OFF'
+    '-DLLVM_INCLUDE_BENCHMARKS=OFF'
+    '-DLLVM_INCLUDE_DOCS=OFF'
+    '-DLLVM_INCLUDE_EXAMPLES=OFF'
+    '-DLLVM_INCLUDE_TESTS=OFF'
+)
+
+# Cross-compiling LLVM needs TableGen tools that run on the build machine, so
+# build those first, for x64, in a child process with an x64 environment of
+# its own (hence before entering the target's environment below).
+$llvmHostToolsBuildDir = "$buildDir\llvm-host-tools"
+$llvmHostTools = @('llvm-tblgen', 'llvm-min-tblgen')
+if ($buildLlvm -and $crossCompiling) {
+    $hostToolsScript = {
+        param([string]$vsDevShell, [string]$vsPath, [string]$buildDir, [string]$targets, [string[]]$cmakeArgs)
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        Import-Module $vsDevShell
+        Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64 -no_logo'
+        Write-Host "> cmake -B $buildDir $cmakeArgs"
+        cmake -B $buildDir @cmakeArgs
+        cmake --build $buildDir --target ($targets -split ',')
     }
-    Exec {
-        cmake --build "$buildDir\llvm" --target `
-            install-llvm-libraries install-llvm-headers llvm-config
+    $hostToolsArgs = @('-G', 'Ninja', '-S', "$llvmSrcDir\llvm", '-DLLVM_TARGETS_TO_BUILD=AArch64') + $llvmOptions
+    Exec { pwsh -NoProfile -NonInteractive -Command $hostToolsScript -args $vsDevShell, $vsPath, $llvmHostToolsBuildDir, ($llvmHostTools -join ','), $hostToolsArgs }
+}
+
+Import-Module $vsDevShell
+$vsArch = @{ x64 = 'amd64'; x86 = 'x86'; arm64 = 'arm64' }[$Arch]
+Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=$vsArch -host_arch=amd64 -no_logo"
+Write-Host "Using $(Split-Path -Leaf $Env:VCToolsInstallDir) MSVC tools from $vsPath"
+
+if ($buildLlvm) {
+    $llvmOptions += @(
+        "-DCMAKE_INSTALL_PREFIX=$llvmInstallDir"
+        '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded'
+    )
+    if ($crossCompiling) {
+        $llvmOptions += @(
+            '-DCMAKE_SYSTEM_NAME=Windows'
+            '-DCMAKE_SYSTEM_PROCESSOR=ARM64'
+            '-DLLVM_HOST_TRIPLE=aarch64-pc-windows-msvc'
+            '-DLLVM_TARGETS_TO_BUILD=AArch64'
+            "-DLLVM_NATIVE_TOOL_DIR=$llvmHostToolsBuildDir\bin"
+        )
+        $llvmTargets = @('install-llvm-libraries', 'install-llvm-headers')
+    } else {
+        $llvmOptions += '-DLLVM_TARGETS_TO_BUILD=X86'
+        $llvmTargets = @('install-llvm-libraries', 'install-llvm-headers', 'llvm-config')
     }
-    # With LLVM_BUILD_TOOLS=OFF there's no install target for llvm-config,
-    # which finds the libraries and headers relative to its own location.
-    New-Item -ItemType Directory -Force "$llvmInstallDir\bin" | Out-Null
-    Copy-Item "$buildDir\llvm\bin\llvm-config.exe" "$llvmInstallDir\bin\"
+    Exec { cmake -G Ninja -S "$llvmSrcDir\llvm" -B "$buildDir\llvm" @llvmOptions }
+    Exec { cmake --build "$buildDir\llvm" --target @llvmTargets }
+    if ($crossCompiling) {
+        # Separately, and last, as LLVMConfig.cmake marks LLVM as built.
+        Exec { cmake --build "$buildDir\llvm" --target install-cmake-exports }
+    } else {
+        # With LLVM_BUILD_TOOLS=OFF there's no install target for llvm-config,
+        # which finds the libraries and headers relative to its own location.
+        New-Item -ItemType Directory -Force "$llvmInstallDir\bin" | Out-Null
+        Copy-Item "$buildDir\llvm\bin\llvm-config.exe" "$llvmInstallDir\bin\"
+    }
 }
 
 #
@@ -277,16 +333,42 @@ $mesaBuildDir = "$buildDir\mesa"
 # /PDBALTPATH so that only the PDB file name, rather than its full build path,
 # is embedded in the DLL.
 $linkArgs = "['/OPT:REF', '/OPT:ICF', '/PDBALTPATH:%_PDB%']"
-$nativeFile = "$buildDir\native.ini"
+$machineFile = "$buildDir\machine.ini"
 New-Item -ItemType Directory -Force $buildDir | Out-Null
-@"
+if ($crossCompiling) {
+    $machineFileOption = '--cross-file'
+    $machineFileContent = @"
+[binaries]
+c = 'cl'
+cpp = 'cl'
+ar = 'lib'
+windres = 'rc'
+# To find LLVM through its CMake package.
+cmake = 'cmake'
+
+[built-in options]
+c_link_args = $linkArgs
+cpp_link_args = $linkArgs
+cmake_prefix_path = '$($llvmInstallDir -replace '\\', '/')'
+
+[host_machine]
+system = 'windows'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+"@
+} else {
+    $machineFileOption = '--native-file'
+    $machineFileContent = @"
 [binaries]
 llvm-config = '$($llvmConfig -replace '\\', '/')'
 
 [built-in options]
 c_link_args = $linkArgs
 cpp_link_args = $linkArgs
-"@ | Set-Content -Encoding utf8NoBOM $nativeFile
+"@
+}
+$machineFileContent | Set-Content -Encoding utf8NoBOM $machineFile
 
 $mesaOptions = @(
     "--prefix=$mesaInstallDir"
@@ -311,7 +393,7 @@ if (Test-Path "$mesaBuildDir\build.ninja" -PathType Leaf) {
     # Pick up any option changes
     Invoke-Meson setup --reconfigure $mesaBuildDir $mesaSrcDir @mesaOptions
 } else {
-    Invoke-Meson setup $mesaBuildDir $mesaSrcDir --native-file $nativeFile @mesaOptions
+    Invoke-Meson setup $mesaBuildDir $mesaSrcDir $machineFileOption $machineFile @mesaOptions
 }
 Invoke-Meson compile -C $mesaBuildDir
 Invoke-Meson install -C $mesaBuildDir --quiet
